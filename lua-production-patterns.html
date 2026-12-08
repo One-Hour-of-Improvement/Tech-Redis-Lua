@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lab 2: 3 Production Redis Lua Patterns — Interactive</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="nav.css" />
+  <link rel="stylesheet" href="terms.css" />
+  <style>
+    pre.code-snip {
+      margin: 8px 0 12px; padding: 11px 13px; border-radius: 8px;
+      background: #0f172a; color: #e2e8f0;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 11.8px; line-height: 1.5; overflow-x: auto;
+    }
+    pre.code-snip .k { color: #38bdf8; font-weight: 700; }
+    pre.code-snip .c { color: #94a3b8; }
+    pre.code-snip .s { color: #34d399; }
+
+    .sim-box {
+      border: 1.5px solid var(--border); border-radius: 10px;
+      background: var(--paper); overflow: hidden; margin: 14px 0 20px;
+    }
+    .sim-head {
+      padding: 12px 16px; background: var(--code-bg);
+      border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .sim-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .stab {
+      font-family: inherit; font-size: 12.5px; font-weight: 700;
+      padding: 6px 12px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--paper); color: var(--muted); cursor: pointer;
+    }
+    .stab.on { background: #0284c7; border-color: #0284c7; color: #fff; }
+    .stab.on.bad { background: #dc2626; border-color: #dc2626; }
+    .sim-body { padding: 16px; }
+    .sim-res {
+      padding: 10px 14px; border-radius: 8px; margin-bottom: 12px;
+      font-size: 13px; font-weight: 600; border: 1px solid var(--border);
+    }
+    .sim-res.bad { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+    .sim-res.ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+    .run-btn {
+      background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8;
+      padding: 6px 13px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <header id="site-nav"></header>
+
+  <main class="page">
+    <header class="module-header">
+      <div class="eyebrow">Lab 2 of 2 &bull; Production Recipes</div>
+      <h1>3 Production <span class="term" data-term="Redis" tabindex="0">Redis</span> <span class="term" data-term="Lua" tabindex="0">Lua</span> Patterns</h1>
+      <p class="subtitle">
+        Whenever two horizontally scaled pods need to <strong>read, check a condition, and write</strong> in <span class="term" data-term="Redis" tabindex="0">Redis</span>, separate commands create a <span class="term" data-term="Race Condition" tabindex="0">Race Condition</span>. Here are the 3 atomic <span class="term" data-term="Lua" tabindex="0">Lua</span> scripts every backend engineer uses in production.
+      </p>
+    </header>
+
+    <h2>Interactive Simulator: Why Flash-Sale Stock Needs Atomic <span class="term" data-term="Lua" tabindex="0">Lua</span></h2>
+    <p><strong>Scenario:</strong> Only <strong>1 promo voucher</strong> remains (<code>stock = 1</code>). <strong>User A (Pod 1)</strong> and <strong>User B (Pod 2)</strong> click "Claim" at the exact same millisecond:</p>
+
+    <section class="sim-box">
+      <div class="sim-head">
+        <div class="sim-tabs" id="sTabs">
+          <button type="button" class="stab on bad" data-m="naive">Naive GET + DECR (Oversells!)</button>
+          <button type="button" class="stab" data-m="lua">Atomic Lua Script (Exact!)</button>
+        </div>
+        <button type="button" class="run-btn" id="sRun">Replay Race &rarr;</button>
+      </div>
+      <div class="sim-body">
+        <div class="sim-res bad" id="sRes"></div>
+        <table>
+          <thead><tr><th style="width:12%;">Time</th><th style="width:34%;">Pod 1 (User A)</th><th style="width:34%;">Pod 2 (User B)</th><th style="width:20%;">Redis stock</th></tr></thead>
+          <tbody id="sBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <h2>Pattern 1: Flash-Sale / Promo Quota <code>DECR</code> (Zero Overselling)</h2>
+    <p>Checks stock &ge; requested and decrements in 1 atomic step—never goes negative:</p>
+    <pre class="code-snip"><span class="c">-- KEYS[1] = "{promo:1212}:stock", ARGV[1] = qty (e.g. 1)</span>
+<span class="k">local</span> stock = tonumber(redis.call(<span class="s">'GET'</span>, KEYS[1]) or <span class="s">'0'</span>)
+<span class="k">local</span> qty   = tonumber(ARGV[1])
+<span class="k">if</span> stock &gt;= qty <span class="k">then</span>
+  redis.call(<span class="s">'DECRBY'</span>, KEYS[1], qty)
+  <span class="k">return</span> 1 <span class="c">-- CLAIMED</span>
+<span class="k">end</span>
+<span class="k">return</span> 0 <span class="c">-- SOLD OUT</span></pre>
+
+    <h2>Pattern 2: Safe Distributed Lock Unlock (Owner-Token Check)</h2>
+    <p><strong>Classic bug:</strong> Pod A's lock expires during a GC pause, Pod B acquires the lock, then Pod A wakes up and calls <code>DEL lock</code>—accidentally deleting <em>Pod B's</em> lock! Always verify the owner token atomically in <span class="term" data-term="Lua" tabindex="0">Lua</span>:</p>
+    <pre class="code-snip"><span class="c">-- KEYS[1] = "lock:booking:123", ARGV[1] = unique_owner_token (UUID)</span>
+<span class="k">if</span> redis.call(<span class="s">'GET'</span>, KEYS[1]) == ARGV[1] <span class="k">then</span>
+  <span class="k">return</span> redis.call(<span class="s">'DEL'</span>, KEYS[1]) <span class="c">-- Safe: only delete MY lock!</span>
+<span class="k">end</span>
+<span class="k">return</span> 0 <span class="c">-- Lock already expired or owned by another pod</span></pre>
+
+    <h2>Pattern 3: Centralized <span class="term" data-term="GCRA" tabindex="0">GCRA</span> Rate Limiter (1 Float, 1 <span class="term" data-term="RTT" tabindex="0">RTT</span>)</h2>
+    <p>Uses Redis's own clock (no <span class="term" data-term="Clock Skew" tabindex="0">Clock Skew</span>), stores 1 float (<span class="term" data-term="TAT" tabindex="0">TAT</span>), and returns exact <code>Retry-After</code> on deny:</p>
+    <pre class="code-snip"><span class="c">-- KEYS[1] = "{airasia}:rl", ARGV[1] = T (period/limit), ARGV[2] = tau (period - T)</span>
+<span class="k">local</span> now = tonumber(redis.call(<span class="s">'TIME'</span>)[1])
+<span class="k">local</span> tat = tonumber(redis.call(<span class="s">'GET'</span>, KEYS[1])) or now
+<span class="k">local</span> eff = math.max(tat, now)
+<span class="k">if</span> (eff - now) &lt;= tonumber(ARGV[2]) <span class="k">then</span>
+  <span class="k">local</span> next_tat = eff + tonumber(ARGV[1])
+  redis.call(<span class="s">'SET'</span>, KEYS[1], next_tat, <span class="s">'EX'</span>, math.ceil(next_tat - now))
+  <span class="k">return</span> {1, 0} <span class="c">-- ALLOW</span>
+<span class="k">end</span>
+<span class="k">return</span> {0, (eff - now) - tonumber(ARGV[2])} <span class="c">-- DENY + retry_after_sec</span></pre>
+
+    <div class="footer-nav no-print">
+      <a href="lua-in-redis-guide.html">&larr; Lab 1: Lua &amp; Embedded VM Inside Redis</a>
+      <a href="index.html">Back to Hub &uarr;</a>
+    </div>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    var DATA = {
+      naive: {
+        cls: 'bad',
+        msg: 'OVERSELL BUG! Both pods read stock = 1 before either decremented → 2 users claimed 1 voucher (stock = -1)!',
+        rows: [
+          ['0.0 ms', 'GET stock &rarr; <b>1</b> (≥ 1 ✓)', '—', 'stock = 1'],
+          ['0.1 ms', '<em>(in Go...)</em>', 'GET stock &rarr; <b>1</b> (≥ 1 ✓)', 'stock = 1'],
+          ['0.3 ms', 'DECR stock &rarr; <b>CLAIMED ✓</b>', '<em>(in Go...)</em>', 'stock = 0'],
+          ['0.4 ms', 'Voucher issued!', 'DECR stock &rarr; <b>CLAIMED (BUG!)</b>', 'stock = -1']
+        ]
+      },
+      lua: {
+        cls: 'ok',
+        msg: 'EXACT! Redis runs Pod 1\'s Lua script to completion before Pod 2\'s script starts. Zero overselling in 1 RTT!',
+        rows: [
+          ['0.0 ms', 'EVALSHA decr.lua (enters queue)', 'EVALSHA decr.lua (queued behind Pod 1)', 'stock = 1'],
+          ['0.2 ms', '<b>Atomic:</b> GET(1) ≥ 1 → DECR → <b>CLAIMED ✓</b>', '<em>waiting ~10µs on main thread</em>', 'stock = 0'],
+          ['0.3 ms', 'Voucher issued!', '<b>Atomic:</b> GET(0) &lt; 1 → <b>SOLD OUT ✗</b>', 'stock = 0 (exact!)']
+        ]
+      }
+    };
+    var mode = 'naive', timers = [];
+    var tabs = document.querySelectorAll('#sTabs .stab');
+    var res = document.getElementById('sRes'), body = document.getElementById('sBody');
+    function draw(m, anim) {
+      timers.forEach(clearTimeout); timers = []; mode = m;
+      var d = DATA[m];
+      tabs.forEach(function (t) { var on = t.getAttribute('data-m') === m; t.className = 'stab' + (on ? ' on ' + d.cls : ''); });
+      res.className = 'sim-res ' + d.cls; res.textContent = d.msg; body.innerHTML = '';
+      d.rows.forEach(function (r, i) {
+        var fn = function () { var tr = document.createElement('tr'); tr.innerHTML = '<td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td>'; body.appendChild(tr); };
+        if (anim) timers.push(setTimeout(fn, i * 360)); else fn();
+      });
+    }
+    tabs.forEach(function (t) { t.addEventListener('click', function () { draw(t.getAttribute('data-m'), false); }); });
+    document.getElementById('sRun').addEventListener('click', function () { draw(mode, true); });
+    draw('naive', false);
+  })();
+  </script>
+  <script src="nav.js"></script>
+  <script src="terms.js"></script>
+</body>
+</html>

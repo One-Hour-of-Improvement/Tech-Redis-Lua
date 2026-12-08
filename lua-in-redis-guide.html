@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lab 1: Lua &amp; Its Positioning Inside Redis — Field Guide</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="nav.css" />
+  <link rel="stylesheet" href="terms.css" />
+  <style>
+    .svg-box {
+      background: #ffffff;
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin: 14px 0 18px;
+      text-align: center;
+      break-inside: avoid;
+    }
+    .svg-box svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+    .svg-cap { margin-top: 8px; font-size: 12px; color: #475569; font-weight: 500; }
+    pre.code-snip {
+      margin: 10px 0 14px; padding: 12px 14px; border-radius: 8px;
+      background: #0f172a; color: #e2e8f0;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 12px; line-height: 1.5; overflow-x: auto;
+    }
+    pre.code-snip .k { color: #38bdf8; font-weight: 700; }
+    pre.code-snip .c { color: #94a3b8; }
+    pre.code-snip .s { color: #34d399; }
+    .do-dont { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0; }
+    @media (max-width: 720px) { .do-dont { grid-template-columns: 1fr; } }
+    .do-card { border: 1.5px solid var(--ok-border); background: var(--ok-bg); border-radius: 8px; padding: 13px 16px; }
+    .dont-card { border: 1.5px solid var(--warn-border); background: var(--warn-bg); border-radius: 8px; padding: 13px 16px; }
+    .do-card h4 { margin: 0 0 6px; color: var(--ok); }
+    .dont-card h4 { margin: 0 0 6px; color: var(--warn); }
+  </style>
+</head>
+<body>
+  <header id="site-nav"></header>
+
+  <main class="page">
+    <header class="module-header">
+      <div class="eyebrow">Lab 1 of 2 &bull; Redis Internals &amp; Scripting</div>
+      <h1><span class="term" data-term="Lua" tabindex="0">Lua</span> &amp; Its Positioning Inside <span class="term" data-term="Redis" tabindex="0">Redis</span></h1>
+      <p class="subtitle">
+        <strong>Clarification first:</strong> <span class="term" data-term="Lua" tabindex="0">Lua</span> does <em>not</em> have a built-in rate limiter! Lua is a tiny, ultra-fast scripting language embedded <strong>inside</strong> the <span class="term" data-term="Redis" tabindex="0">Redis</span> server process so <em>we</em> can run custom read-check-write logic (like <span class="term" data-term="GCRA" tabindex="0">GCRA</span> or Token Bucket) atomically in 1 <span class="term" data-term="RTT" tabindex="0">RTT</span>. <em>(Hover dotted terms for quick popovers; click for diagrams &amp; analogies.)</em>
+      </p>
+      <div class="meta-row">
+        <span class="badge core">Embedded Lua VM</span>
+        <span class="badge">EVAL vs. EVALSHA</span>
+        <span class="badge">Redis Single-Thread Atomicity</span>
+      </div>
+    </header>
+
+    <h2>1. Where Does <span class="term" data-term="Lua" tabindex="0">Lua</span> Sit Inside <span class="term" data-term="Redis" tabindex="0">Redis</span>?</h2>
+    <p>
+      Normally, a Go microservice pulls data out of Redis, runs an <code>if</code> check in Go, and writes back (2+ network trips = <span class="term" data-term="Race Condition" tabindex="0">Race Condition</span>). With <span class="term" data-term="Lua" tabindex="0">Lua</span>, you <strong>ship the code to the data</strong>: Redis embeds a lightweight Lua virtual machine (~200 KB) directly inside its single-threaded command loop.
+    </p>
+    <div class="svg-box">
+      <svg viewBox="0 0 880 230" width="880" height="230" font-family="Inter, Segoe UI, Arial, sans-serif">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#475569"/></marker>
+          <marker id="arg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" fill="#047857"/></marker>
+        </defs>
+        <!-- Go Pods -->
+        <rect x="16" y="42" width="144" height="50" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+        <text x="88" y="72" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">Go Pod 1..50</text>
+
+        <path d="M160 67 H254" stroke="#047857" stroke-width="2" marker-end="url(#arg)"/>
+        <circle cx="206" cy="51" r="10" fill="#047857"/><text x="206" y="55" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">1</text>
+        <text x="206" y="84" text-anchor="middle" font-size="10" font-weight="700" fill="#047857">EVALSHA (1 RTT)</text>
+
+        <!-- Redis Process Container -->
+        <rect x="258" y="16" width="604" height="198" rx="11" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
+        <text x="560" y="40" text-anchor="middle" font-size="13" font-weight="700" fill="#991b1b">REDIS SERVER PROCESS (Single Main Event-Loop Thread)</text>
+
+        <!-- Command Queue -->
+        <rect x="278" y="56" width="150" height="136" rx="8" fill="#ffffff" stroke="#fca5a5"/>
+        <text x="353" y="78" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Command Queue</text>
+        <rect x="292" y="90" width="122" height="24" rx="4" fill="#ecfdf5" stroke="#10b981"/><text x="353" y="106" text-anchor="middle" font-size="10" font-weight="700" fill="#065f46">1. Pod A Lua</text>
+        <rect x="292" y="122" width="122" height="24" rx="4" fill="#f1f5f9" stroke="#94a3b8"/><text x="353" y="138" text-anchor="middle" font-size="10" fill="#475569">2. Pod B Lua</text>
+        <rect x="292" y="154" width="122" height="24" rx="4" fill="#f1f5f9" stroke="#94a3b8"/><text x="353" y="170" text-anchor="middle" font-size="10" fill="#475569">3. GET / SET</text>
+
+        <path d="M428 124 H466" stroke="#475569" stroke-width="1.8" marker-end="url(#ar)"/>
+        <circle cx="447" cy="108" r="10" fill="#0f4c81"/><text x="447" y="112" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">2</text>
+
+        <!-- Embedded Lua VM -->
+        <rect x="470" y="56" width="194" height="136" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+        <text x="567" y="78" text-anchor="middle" font-size="11.5" font-weight="700" fill="#065f46">Embedded Lua VM</text>
+        <text x="567" y="102" text-anchor="middle" font-size="10.5" fill="#064e3b">Runs script to completion</text>
+        <text x="567" y="120" text-anchor="middle" font-size="10.5" fill="#064e3b">(~10 µs, zero interleaving)</text>
+        <rect x="486" y="136" width="162" height="40" rx="5" fill="#ffffff" stroke="#6ee7b7"/>
+        <text x="567" y="153" text-anchor="middle" font-size="10" font-weight="700" fill="#047857">Our Rate-Limit Logic</text>
+        <text x="567" y="168" text-anchor="middle" font-size="9.5" fill="#334155">GCRA / Token Bucket</text>
+
+        <path d="M664 124 H702" stroke="#475569" stroke-width="1.8" marker-end="url(#ar)"/>
+        <circle cx="683" cy="108" r="10" fill="#0f4c81"/><text x="683" y="112" text-anchor="middle" fill="#fff" font-size="10" font-weight="700">3</text>
+
+        <!-- In-Memory Keyspace -->
+        <rect x="706" y="56" width="138" height="136" rx="8" fill="#ffffff" stroke="#fca5a5"/>
+        <text x="775" y="78" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">In-Memory RAM</text>
+        <text x="775" y="106" text-anchor="middle" font-size="10.5" fill="#334155">{airasia}:rl</text>
+        <text x="775" y="124" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7c3aed">TAT = 10.00</text>
+        <text x="775" y="152" text-anchor="middle" font-size="10" fill="#64748b">+ Redis TIME</text>
+        <text x="775" y="168" text-anchor="middle" font-size="10" fill="#64748b">(Shared Clock)</text>
+      </svg>
+      <div class="svg-cap">Figure 4.1 — Lua is a general-purpose embedded VM inside Redis; we write the rate-limit algorithm in Lua so Redis runs it atomically.</div>
+    </div>
+
+    <div class="analogy-box">
+      <span class="analogy-title">Real-World Analogy: Stored Procedures in PostgreSQL</span>
+      If you know SQL stored procedures (PL/pgSQL), <strong>Redis Lua is the exact same idea for Redis</strong>. Instead of pulling rows over the network into Go, checking a condition, and sending an update back, you send a tiny 10-line Lua function to run right next to the data in RAM—completely atomic, in 1 network round-trip.
+    </div>
+
+    <h2>2. Why Did Redis Choose Lua (Instead of JavaScript or Python)?</h2>
+    <ul>
+      <li><strong>Tiny footprint:</strong> The entire Lua C interpreter is ~200 KB and boots in microseconds.</li>
+      <li><strong>Deterministic &amp; sandboxed:</strong> Redis strips out filesystem, network, and OS libraries so scripts cannot leak data or hang on external I/O.</li>
+      <li><strong>Zero-copy C bridge:</strong> Calling <code>redis.call('GET', KEYS[1])</code> inside Lua invokes Redis's C internals directly in RAM (~nanoseconds).</li>
+    </ul>
+
+    <h2>3. <code>EVAL</code> vs. <span class="term" data-term="EVALSHA" tabindex="0">EVALSHA</span> vs. Redis Functions</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 20%;">Command</th>
+          <th>How It Works</th>
+          <th>When to Use</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>EVAL</code></td>
+          <td>Sends the entire Lua source code string on every request.</td>
+          <td>Local debugging / prototyping only (wastes network bandwidth).</td>
+        </tr>
+        <tr>
+          <td><strong><span class="term" data-term="EVALSHA" tabindex="0">EVALSHA</span></strong></td>
+          <td>Uploads script once (<code>SCRIPT LOAD</code>), then sends only its 40-char SHA-1 hash.</td>
+          <td><strong>Production standard</strong> (used automatically by <code>go-redis/redis_rate</code>).</td>
+        </tr>
+        <tr>
+          <td><strong>Redis Functions</strong> <em>(Redis 7+)</em></td>
+          <td>Persisted, replicated server-side Lua libraries (survives Redis restarts without re-uploading).</td>
+          <td>Modern Redis 7/8 deployments where Ops manages shared server-side functions.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. What Lua Inside Redis CAN and CANNOT Do</h2>
+    <div class="do-dont">
+      <div class="do-card">
+        <h4>Good Uses (Fast, O(1), Atomic)</h4>
+        <ul>
+          <li><strong>Rate Limiting (<span class="term" data-term="GCRA" tabindex="0">GCRA</span> / Token Bucket)</strong> — 1 key, ~10 µs.</li>
+          <li><strong>Promo Voucher / Flash-Sale Quota</strong> — check stock &ge; 1 and <code>DECR</code> atomically.</li>
+          <li><strong>Safe Lock Unlock</strong> — delete lock key <em>only if</em> value matches your pod's owner token!</li>
+        </ul>
+      </div>
+      <div class="dont-card">
+        <h4>Anti-Patterns (Dangerous!)</h4>
+        <ul>
+          <li><strong>Long loops or <code>KEYS *</code>:</strong> Because Redis is single-threaded, a 500ms Lua script <strong>freezes ALL other Redis traffic</strong> for 500ms!</li>
+          <li><strong>External HTTP / DB calls:</strong> Impossible (sandboxed—no sockets/I/O).</li>
+          <li><strong>Uncoordinated Multi-Key on Cluster:</strong> Fails with <code>CROSSSLOT</code> unless keys share a <span class="term" data-term="Hash Tag" tabindex="0">Hash Tag</span> (e.g., <code>{airasia}:rl</code>).</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>5. How Go Calls a Redis Lua Script (<code>go-redis/v9</code>)</h2>
+    <pre class="code-snip"><span class="c">// 1. Define script once (go-redis automatically uses EVALSHA and falls back to EVAL on cache miss)</span>
+<span class="k">var</span> gcraScript = redis.NewScript(<span class="s">`
+  local now = tonumber(redis.call('TIME')[1])
+  local tat = tonumber(redis.call('GET', KEYS[1])) or now
+  local eff = math.max(tat, now)
+  if (eff - now) &lt;= tonumber(ARGV[2]) then
+    redis.call('SET', KEYS[1], eff + tonumber(ARGV[1]), 'EX', math.ceil(tonumber(ARGV[2]) + tonumber(ARGV[1])))
+    return 1
+  end
+  return 0
+`</span>)
+
+<span class="c">// 2. Invoke from any of your 50 Go pods in 1 atomic RTT:</span>
+allowed, err := gcraScript.Run(ctx, rdb, []string{<span class="s">"{airasia}:rl"</span>}, T, tau).Int()</pre>
+
+    <div class="footer-nav no-print">
+      <a href="index.html">&larr; Back to Hub</a>
+      <a href="lua-production-patterns.html">Next: Lab 2 — 3 Production Lua Patterns &rarr;</a>
+    </div>
+  </main>
+
+  <script src="nav.js"></script>
+  <script src="terms.js"></script>
+</body>
+</html>

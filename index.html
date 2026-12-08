@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Redis &amp; Lua Atomic Scripting — One Hour of Improvement</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="nav.css" />
+  <link rel="stylesheet" href="terms.css" />
+</head>
+<body>
+  <header id="site-nav"></header>
+
+  <main class="page">
+    <header class="module-header">
+      <div class="eyebrow">One Hour of Improvement &bull; Redis Internals &amp; Concurrency</div>
+      <h1><span class="term" data-term="Lua" tabindex="0">Lua</span> Scripting Inside <span class="term" data-term="Redis" tabindex="0">Redis</span></h1>
+      <p class="subtitle">
+        A concise 1-hour visual guide to why <span class="term" data-term="Redis" tabindex="0">Redis</span> embeds a <span class="term" data-term="Lua" tabindex="0">Lua</span> VM inside its single-threaded event loop, how <span class="term" data-term="EVALSHA" tabindex="0">EVALSHA</span> eliminates <span class="term" data-term="Race Condition" tabindex="0">Race Conditions</span> in 1 <span class="term" data-term="RTT" tabindex="0">RTT</span>, and the 3 production scripts every backend engineer should know. <em>(Hover dotted terms for quick popovers; click for diagrams &amp; analogies.)</em>
+      </p>
+      <div class="meta-row">
+        <span class="badge core">2 Interactive Labs</span>
+        <span class="badge">Go (go-redis/v9)</span>
+        <span class="badge">100% Offline + A4 Print</span>
+      </div>
+    </header>
+
+    <h2>The 1-Hour Learning Path</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 12%;">Lab</th>
+          <th style="width: 30%;">Title</th>
+          <th style="width: 12%;">Time</th>
+          <th>What You Will Master</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong><a href="lua-in-redis-guide.html">Lab 1</a></strong></td>
+          <td><a href="lua-in-redis-guide.html">Lua &amp; Its Positioning Inside Redis</a></td>
+          <td>25 min</td>
+          <td>Why Lua is embedded (~200 KB VM, sandboxed, zero-copy C bridge), how single-thread execution guarantees atomicity, <code>EVAL</code> vs. <span class="term" data-term="EVALSHA" tabindex="0">EVALSHA</span> vs. Redis Functions, and anti-patterns that freeze Redis.</td>
+        </tr>
+        <tr>
+          <td><strong><a href="lua-production-patterns.html">Lab 2</a></strong></td>
+          <td><a href="lua-production-patterns.html">3 Production Lua Patterns (Interactive)</a></td>
+          <td>35 min</td>
+          <td>Hands-on Naive vs. Atomic Lua simulator + production scripts for: <strong>(1) <span class="term" data-term="GCRA" tabindex="0">GCRA</span> Rate Limiter</strong>, <strong>(2) Flash-Sale Stock <code>DECR</code></strong>, and <strong>(3) Safe Distributed Lock Release</strong>.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout ok">
+      <span class="callout-title">Core Takeaway in One Sentence</span>
+      <strong><span class="term" data-term="Lua" tabindex="0">Lua</span> is to <span class="term" data-term="Redis" tabindex="0">Redis</span> what Stored Procedures are to PostgreSQL:</strong> ship tiny, $O(1)$ read-check-write logic directly into Redis's single main thread so concurrent pods get <strong>zero <span class="term" data-term="Race Condition" tabindex="0">Race Conditions</span></strong> in <strong>1 <span class="term" data-term="RTT" tabindex="0">RTT</span></strong>.
+    </div>
+  </main>
+
+  <script src="nav.js"></script>
+  <script src="terms.js"></script>
+</body>
+</html>
